@@ -46,6 +46,19 @@ from speech_hoster.voices import (
 
 VOICE_LANGUAGES = get_args(VoiceLanguage)
 LANGUAGE_CODES = {QWEN3_LANGUAGE_ALIASES[code]: code for code in VOICE_LANGUAGES}
+# Discovery uses each Qwen3-TTS CustomVoice speaker's native language.
+# https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice#custom-voice-generate
+PRESET_LANGUAGES = {
+    "aiden": "en",
+    "ryan": "en",
+    "vivian": "zh",
+    "serena": "zh",
+    "uncle_fu": "zh",
+    "dylan": "zh",
+    "eric": "zh",
+    "ono_anna": "ja",
+    "sohee": "ko",
+}
 
 
 class VoiceReference(BaseModel):
@@ -266,23 +279,15 @@ def create_app(*, pool, monitor=None, voice_directory=None, voice_engine=None, *
             return {"types": [], "voices": [], "default_voice": None, "can_transcribe": False}
         normalized = output.handler._normalize_language(language)
         code = LANGUAGE_CODES.get(normalized, normalized)
-        entries = []
-        if code == "auto" or code in VOICE_LANGUAGES:
-            entries = [
-                {
-                    "id": v,
-                    "name": v,
-                    "type": "preset",
-                    "language": code,
-                    "languages": VOICE_LANGUAGES,
-                }
-                for v in output.presets.values()
-            ]
-            entries.extend(
-                {**voice, "languages": [voice["language"]]}
-                for voice in output.library.list()
-                if code == "auto" or voice["language"] == code
-            )
+        presets = [
+            {"id": v, "name": v, "type": "preset", "language": PRESET_LANGUAGES.get(key)}
+            for key, v in output.presets.items()
+        ]
+        entries = [
+            {**voice, "languages": [voice["language"]] if voice["language"] else []}
+            for voice in presets + output.library.list()
+            if code == "auto" or voice["language"] == code
+        ]
         default = output.default_id()
         return {
             "types": ["preset", "cloned", "designed"],

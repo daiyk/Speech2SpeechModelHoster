@@ -226,6 +226,40 @@ def test_legacy_voice_keeps_original_recording_and_default_after_retag(tmp_path,
         assert db.execute("SELECT package FROM voices").fetchall() == [(legacy,)]
 
 
+def test_preset_catalog_matches_only_native_language(tmp_path):
+    groups = {
+        "en": {"Aiden", "Ryan"},
+        "zh": {"Vivian", "Serena", "Uncle_Fu", "Dylan", "Eric"},
+        "ja": {"Ono_Anna"},
+        "ko": {"Sohee"},
+        "fr": set(),
+    }
+    speakers = sorted(set.union(*groups.values()) | {"Unlisted"})
+    handler = Qwen3TTSHandler.__new__(Qwen3TTSHandler)
+    handler.backend = "mlx"
+    handler.speaker = "Aiden"
+    handler.model = SimpleNamespace(
+        config=SimpleNamespace(tts_model_type="custom_voice"),
+        get_supported_speakers=lambda: speakers,
+    )
+    app = create_app(
+        pool=[SimpleNamespace(handlers=[handler])], stop_event=Event(), voice_directory=tmp_path
+    )
+    client = TestClient(app)
+    full = client.get("/v1/audio/voices").json()
+    assert full == client.get("/v1/audio/voices?language=auto").json()
+    by_id = {v["id"]: v for v in full["voices"]}
+    assert set(by_id) == set(speakers)
+    assert by_id["Unlisted"]["languages"] == []
+    for code, expected in groups.items():
+        filtered = client.get("/v1/audio/voices", params={"language": code}).json()
+        assert filtered["default_voice"] == ("Aiden" if code == "en" else None)
+        assert {v["id"] for v in filtered["voices"]} == expected
+        for voice in filtered["voices"]:
+            assert voice == by_id[voice["id"]]
+            assert voice["language"] == code and voice["languages"] == [code]
+
+
 def test_voice_portability_selection_and_session_isolation(tmp_path, monkeypatch):
     import base64
     from concurrent.futures import ThreadPoolExecutor
@@ -312,15 +346,13 @@ def test_voice_portability_selection_and_session_isolation(tmp_path, monkeypatch
     assert {"en", "fr", "ja"} <= set(catalog["voice_languages"])
     by_id = {v["id"]: v for v in catalog["voices"]}
     assert by_id[one]["languages"] == ["en"] and by_id[two]["languages"] == ["fr"]
-    assert by_id["aiden"]["languages"] == catalog["voice_languages"]
+    assert by_id["aiden"]["languages"] == ["en"]
+    assert by_id["vivian"]["languages"] == ["zh"]
     for language, code in [("en", "en"), ("en-US", "en"), ("fr", "fr")]:
         filtered = restarted.get("/v1/audio/voices", params={"language": language}).json()
         assert filtered["default_voice"] == (one if code == "en" else None)
-        assert {v["id"] for v in filtered["voices"]} == {
-            "aiden",
-            "vivian",
-            one if code == "en" else two,
-        }
+        expected = {"aiden", one} if code == "en" else {two}
+        assert {v["id"] for v in filtered["voices"]} == expected
         assert all(v["language"] == code for v in filtered["voices"])
     unsupported = restarted.get("/v1/audio/voices?language=nl").json()
     assert unsupported["voices"] == [] and unsupported["default_voice"] is None

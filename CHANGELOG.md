@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.4.1 — 2026-12-17
+
+- Fixed language filtering for preset voices. `GET /v1/audio/voices?language=en` now returns only Aiden, Ryan, and saved voices tagged `en`. Omit the filter or use `language=auto` to see all voices.
+- The **Voices** menu now shows each preset’s native language tag alongside the tags for cloned and designed voices.
+
 ## v0.4.0 — 2026-12-17
 
 - Choose a **Language tag** when cloning or designing a voice, or edit it later in **Voices**. Existing voices and older imports start with English (`en`). Your recordings, transcripts, voice IDs, and server default stay intact.

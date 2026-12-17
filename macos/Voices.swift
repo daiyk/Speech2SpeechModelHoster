@@ -212,7 +212,7 @@ struct VoicesView: View {
                 Picker("Voice", selection: $studio.selected) {
                     if studio.voices.isEmpty { Text("No voices available").tag("") }
                     ForEach(studio.voices) { voice in
-                        let tag = voice.type == "preset" ? "" : voice.language.map { " · \($0)" } ?? ""
+                        let tag = voice.language.map { " · \($0)" } ?? ""
                         Text("\(voice.name) · \(voice.type.capitalized)\(tag)\(voice.id == studio.defaultID ? " (default)" : "")").tag(voice.id)
                     }
                 }

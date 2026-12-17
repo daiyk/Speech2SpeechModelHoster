@@ -98,7 +98,9 @@ The first design downloads the pinned Qwen3-TTS 1.7B VoiceDesign model. Previewi
 
 `GET /v1/audio/voices` returns `types`, `default_voice`, and a `voices` array. Each entry has an `id`, display `name`, and `type` of `preset`, `cloned`, or `designed`. Use the returned ID even when two voices share a name.
 
-To find English voices, request `?language=en` or check whether a voice's `languages` contains `en`. Saved voices report their tag in `language` and a single matching code in `languages`. Presets list all supported codes. The catalog's `voice_languages` lists the available tags. If the configured default is outside the filter, `default_voice` is null in that response. The tag only affects discovery. Clients can still request another synthesis language by voice ID.
+To find English voices, request `?language=en`. This returns Aiden, Ryan, and any saved voices tagged `en`. Presets use [Qwen’s native speaker languages](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice#custom-voice-generate). Cloned and designed voices use their saved tags. Omit the filter or use `?language=auto` to see the full library.
+
+Each tagged voice reports its code in `language` and as the only entry in `languages`. The catalog's `voice_languages` lists all available tag choices. If the configured default is outside the filter, `default_voice` is null in that response. The tag only affects discovery. Clients can still request another synthesis language by voice ID.
 
 ```bash
 curl 'http://127.0.0.1:8765/v1/audio/voices?language=en'
