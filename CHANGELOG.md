@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.4.0 — 2026-12-17
+
+- Choose a **Language tag** when cloning or designing a voice, or edit it later in **Voices**. Existing voices and older imports start with English (`en`). Your recordings, transcripts, voice IDs, and server default stay intact.
+- Voice exports include the language tag. Importing the same voice again keeps any tag changes you made on this Mac.
+- Clients can use `GET /v1/audio/voices?language=en` to find presets and saved voices tagged for English. Selecting a voice by ID still lets clients request another synthesis language.
+- Realtime sessions now accept language hints such as `en` when both speech models support them. Parakeet still detects spoken language automatically. An empty voice selection now uses the server default.
+
 ## v0.3.0 — 2026-11-26
 
 - Open **Voices** to clone a named voice from a recording or design one from a description. Preview a sample sentence and save the take you want to use again.

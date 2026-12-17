@@ -88,6 +88,7 @@ Start the server in the Mac app and open **Voices**.
 
 - **Clone voice** accepts up to 30 seconds of M4A (including Voice Memos), WAV, AIFF, FLAC, or MP3 audio. Name the voice and check the words in the transcript. With the default Parakeet profile, the app transcribes the recording for you.
 - **Design voice** takes a description and a reference sentence. Generate and replay takes until you find one you like. **Save voice** keeps that take and its transcript. When speaking new text, the Base model uses the saved reference. Delivery can vary slightly between utterances.
+- **Language tag** sets which language filter finds a cloned or designed voice. Choose it when creating the voice, or select a saved voice in **Voices** and change the tag there. Changes save automatically. Older voices and untagged imports start with English (`en`). Changing the tag preserves the recording, transcript, ID, and server default. Voice exports include the tag, and reimporting the same voice preserves local tag edits.
 - **Play voice preview** speaks “Hello! It is nice to meet you.” You can also enter your own sentence. **Export audio** saves the selected library voice’s current preview as a WAV. **Export voice** saves a portable `.s2svoice` file containing the reference audio, transcript, name, type, and model details. **Import** restores the voice with the same ID on another Mac running this server. Importing the same package again is safe.
 - **Use as server default** selects the voice for clients that omit a voice. Clients that specify a voice take precedence. Saved voices and the default persist across restarts in `~/Library/Application Support/Speech2SpeechModelHoster/voices` (or under `SPEECH_HOSTER_HOME`).
 
@@ -97,8 +98,10 @@ The first design downloads the pinned Qwen3-TTS 1.7B VoiceDesign model. Previewi
 
 `GET /v1/audio/voices` returns `types`, `default_voice`, and a `voices` array. Each entry has an `id`, display `name`, and `type` of `preset`, `cloned`, or `designed`. Use the returned ID even when two voices share a name.
 
+To find English voices, request `?language=en` or check whether a voice's `languages` contains `en`. Saved voices report their tag in `language` and a single matching code in `languages`. Presets list all supported codes. The catalog's `voice_languages` lists the available tags. If the configured default is outside the filter, `default_voice` is null in that response. The tag only affects discovery. Clients can still request another synthesis language by voice ID.
+
 ```bash
-curl http://127.0.0.1:8765/v1/audio/voices
+curl 'http://127.0.0.1:8765/v1/audio/voices?language=en'
 ```
 
 For direct speech, send the ID in the `voice` field of `POST /v1/audio/speech`. For Realtime, send a `session.update` before requesting speech, replacing `<voice-id>` with an ID from the catalogue.
@@ -106,6 +109,8 @@ For direct speech, send the ID in the `voice` field of `POST /v1/audio/speech`. 
 ```json
 {"type":"session.update","session":{"type":"realtime","audio":{"output":{"voice":"<voice-id>"}}}}
 ```
+
+Omit `audio.output.voice` to use the server default. An explicit preset such as `Aiden` overrides it. In Realtime, `audio.input.transcription.language` is a separate session hint. The bundled Parakeet profile accepts `en` and other codes supported by both recognition and synthesis. Parakeet still detects the spoken language automatically. The hint guides reply generation and speech synthesis.
 
 The bundled CLI also accepts `speech-hoster talk --voice <voice-id>` and `speech-hoster check --voice <voice-id> --speak "Say hello"`. Clients on the LAN can list voices and speak with them. Creating, importing, and exporting voice references is available on the host Mac.
 

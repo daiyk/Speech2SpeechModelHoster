@@ -10,15 +10,22 @@ from concurrent.futures import ThreadPoolExecutor
 from copy import copy
 from functools import partial
 from pathlib import Path
-from typing import Literal
+from typing import Literal, get_args
 
 import numpy as np
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from speech_to_speech.api.openai_realtime import websocket_router
+from speech_to_speech.STT.parakeet_tdt_handler import (
+    SUPPORTED_LANGUAGES as PARAKEET_LANGUAGES,
+)
 from speech_to_speech.STT.parakeet_tdt_handler import ParakeetTDTSTTHandler
-from speech_to_speech.TTS.qwen3_tts_handler import PIPELINE_SR, Qwen3TTSHandler
+from speech_to_speech.TTS.qwen3_tts_handler import (
+    PIPELINE_SR,
+    QWEN3_LANGUAGE_ALIASES,
+    Qwen3TTSHandler,
+)
 from speech_to_speech.utils.mlx_lock import MLXLockContext
 
 from speech_hoster.voice_engine import VoiceEngine
@@ -31,10 +38,14 @@ from speech_hoster.voices import (
     Transcript,
     VoiceConflict,
     VoiceInput,
+    VoiceLanguage,
     VoiceLibrary,
     VoicePackage,
     decode_audio,
 )
+
+VOICE_LANGUAGES = get_args(VoiceLanguage)
+LANGUAGE_CODES = {QWEN3_LANGUAGE_ALIASES[code]: code for code in VOICE_LANGUAGES}
 
 
 class VoiceReference(BaseModel):
@@ -85,6 +96,10 @@ class TranscribeRequest(VoiceInput):
 
 class DefaultRequest(VoiceInput):
     voice: str
+
+
+class LanguageRequest(VoiceInput):
+    language: VoiceLanguage
 
 
 def render_wav(chunks):
@@ -190,7 +205,7 @@ class VoiceOutput:
                     break
             # Preserve upstream preset validation, including leaving the current
             # speaker/reference alone when a client requests an unknown preset.
-            if isinstance(voice, str) and not voice.startswith("voice_"):
+            if voice and isinstance(voice, str) and not voice.startswith("voice_"):
                 upstream_select(model_type, runtime_config, response)
                 return
             selected = getattr(voice, "id", voice) or self.default_id()
@@ -215,19 +230,21 @@ def create_app(*, pool, monitor=None, voice_directory=None, voice_engine=None, *
     if monitor is not None:
         app.add_middleware(monitor)
 
-    stages = [
-        stage
-        for unit in pool
-        for stage in unit.handlers
-        if isinstance(stage, Qwen3TTSHandler) and stage._model_type() == "custom_voice"
-    ]
     output = None
-    if stages:
-        output = VoiceOutput(
-            stages[0], VoiceLibrary(voice_directory), voice_engine or VoiceEngine()
-        )
-        for stage in stages:
+    for unit in pool:
+        for stage in unit.handlers:
+            if not isinstance(stage, Qwen3TTSHandler) or stage._model_type() != "custom_voice":
+                continue
+            if output is None:
+                output = VoiceOutput(
+                    stage, VoiceLibrary(voice_directory), voice_engine or VoiceEngine()
+                )
             output.connect_realtime(stage)
+            # Upstream rejects every explicit language for auto-detecting Parakeet.
+            # Accept supported session hints for replies without forcing the decoder.
+            # The upstream session handler still validates TTS independently.
+            if any(isinstance(h, ParakeetTDTSTTHandler) for h in unit.handlers):
+                unit.service.stt_supported_languages = set(PARAKEET_LANGUAGES)
 
     def voices():
         if output is None:
@@ -244,14 +261,34 @@ def create_app(*, pool, monitor=None, voice_directory=None, voice_engine=None, *
     )
 
     @app.get("/v1/audio/voices")
-    def catalog():
+    def catalog(language: str | None = None):
         if output is None:
             return {"types": [], "voices": [], "default_voice": None, "can_transcribe": False}
-        presets = [{"id": v, "name": v, "type": "preset"} for v in output.presets.values()]
+        normalized = output.handler._normalize_language(language)
+        code = LANGUAGE_CODES.get(normalized, normalized)
+        entries = []
+        if code == "auto" or code in VOICE_LANGUAGES:
+            entries = [
+                {
+                    "id": v,
+                    "name": v,
+                    "type": "preset",
+                    "language": code,
+                    "languages": VOICE_LANGUAGES,
+                }
+                for v in output.presets.values()
+            ]
+            entries.extend(
+                {**voice, "languages": [voice["language"]]}
+                for voice in output.library.list()
+                if code == "auto" or voice["language"] == code
+            )
+        default = output.default_id()
         return {
             "types": ["preset", "cloned", "designed"],
-            "voices": presets + output.library.list(),
-            "default_voice": output.default_id(),
+            "voice_languages": VOICE_LANGUAGES,
+            "voices": entries,
+            "default_voice": default if any(v["id"] == default for v in entries) else None,
             "can_transcribe": recognizer is not None,
         }
 
@@ -326,6 +363,12 @@ def create_app(*, pool, monitor=None, voice_directory=None, voice_engine=None, *
             raise HTTPException(404, "Saved voice not found.")
         return entry
 
+    @manage.put("/{voice_id}/language")
+    def set_language(voice_id: str, request: LanguageRequest):
+        if not voices().library.set_language(voice_id, request.language):
+            raise HTTPException(404, "Saved voice not found.")
+        return {"id": voice_id, "language": request.language}
+
     @manage.put("/default")
     def set_default(request: DefaultRequest):
         service = voices()
@@ -348,7 +391,7 @@ def create_app(*, pool, monitor=None, voice_directory=None, voice_engine=None, *
     async def model_busy(_, error):
         return JSONResponse({"detail": "Speech model is busy. Retry shortly."}, status_code=503)
 
-    if stages:
+    if output is not None:
         app.include_router(manage)
     return app
 

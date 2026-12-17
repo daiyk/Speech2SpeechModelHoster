@@ -9,10 +9,12 @@ struct HostedVoice: Codable, Identifiable, Equatable {
     let id: String
     let name: String
     let type: String
+    let language: String?
 }
 
 private struct Catalog: Decodable {
     let voices: [HostedVoice]
+    let voice_languages: [String]?
     let default_voice: String?
     let can_transcribe: Bool
 }
@@ -43,6 +45,7 @@ private enum VoiceAPI {
 @MainActor
 final class VoiceStudio: ObservableObject {
     @Published var voices: [HostedVoice] = []
+    @Published var languages: [String] = []
     @Published var selected = ""
     @Published var defaultID = ""
     @Published var canTranscribe = false
@@ -69,6 +72,7 @@ final class VoiceStudio: ObservableObject {
         let data = try await VoiceAPI.request("v1/audio/voices")
         let catalog = try JSONDecoder().decode(Catalog.self, from: data)
         voices = catalog.voices
+        languages = catalog.voice_languages ?? []
         defaultID = catalog.default_voice ?? ""
         canTranscribe = catalog.can_transcribe
         message = ""
@@ -93,6 +97,12 @@ final class VoiceStudio: ObservableObject {
     func makeDefault() async throws {
         _ = try await VoiceAPI.request("local/voices/default", method: "PUT", fields: ["voice": selected])
         try await refresh()
+    }
+
+    func setLanguage(_ language: String, for voice: HostedVoice) async throws {
+        _ = try await VoiceAPI.request("local/voices/\(voice.id)/language", method: "PUT",
+                                       fields: ["language": language])
+        try await refresh(select: voice.id)
     }
 
     func saved(_ data: Data) async throws {
@@ -161,6 +171,21 @@ private func exportURL(_ name: String, type: UTType) -> URL? {
     return panel.runModal() == .OK ? panel.url : nil
 }
 
+private struct VoiceLanguagePicker: View {
+    let languages: [String]
+    @Binding var selection: String
+
+    var body: some View {
+        Picker("Language tag", selection: $selection) {
+            ForEach(languages, id: \.self) { code in
+                let name = Locale.current.localizedString(forLanguageCode: code) ?? code
+                Text("\(name) (\(code))").tag(code)
+            }
+        }
+        .help("Clients filtering by language will find this voice under the selected tag.")
+    }
+}
+
 struct VoicesView: View {
     @ObservedObject var studio: VoiceStudio
     let online: Bool
@@ -187,10 +212,20 @@ struct VoicesView: View {
                 Picker("Voice", selection: $studio.selected) {
                     if studio.voices.isEmpty { Text("No voices available").tag("") }
                     ForEach(studio.voices) { voice in
-                        Text("\(voice.name) · \(voice.type.capitalized)\(voice.id == studio.defaultID ? " (default)" : "")").tag(voice.id)
+                        let tag = voice.type == "preset" ? "" : voice.language.map { " · \($0)" } ?? ""
+                        Text("\(voice.name) · \(voice.type.capitalized)\(tag)\(voice.id == studio.defaultID ? " (default)" : "")").tag(voice.id)
                     }
                 }
                 if let voice = studio.current {
+                    if voice.type != "preset", let language = voice.language, !studio.languages.isEmpty {
+                        VoiceLanguagePicker(languages: studio.languages, selection: Binding(
+                            get: { language },
+                            set: { code in
+                                guard code != language else { return }
+                                studio.run("Saving language tag…") { try await studio.setLanguage(code, for: voice) }
+                            }
+                        ))
+                    }
                     HStack {
                         Text(voice.id).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
                         Spacer()
@@ -261,6 +296,7 @@ private struct CreateVoiceView: View {
     @ObservedObject var studio: VoiceStudio
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
+    @State private var language = "en"
     @State private var prompt = ""
     @State private var script = "Hello there. It is nice to meet you. What would you like to do today?"
     @State private var transcript = ""
@@ -275,6 +311,11 @@ private struct CreateVoiceView: View {
         VStack(alignment: .leading, spacing: 14) {
             Text(mode == .clone ? "Clone a voice" : "Design a voice").font(.title2.bold())
             LabeledContent("Name") { TextField("Voice name", text: $name) }
+            if !studio.languages.isEmpty {
+                VoiceLanguagePicker(languages: studio.languages, selection: $language)
+                Text("Clients use this tag to find voices by language. You can change it later.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if mode == .clone {
                 HStack {
                     Button("Choose recording…") {
@@ -331,6 +372,7 @@ private struct CreateVoiceView: View {
                         guard let reference else { return }
                         var fields = ["id": draftID, "name": name, "audio": reference.base64EncodedString(),
                                       "transcript": referenceText, "type": mode == .clone ? "cloned" : "designed"]
+                        if !studio.languages.isEmpty { fields["language"] = language }
                         if mode == .design { fields["prompt"] = prompt }
                         let data = try await VoiceAPI.request("local/voices", method: "POST", fields: fields)
                         try await studio.saved(data)

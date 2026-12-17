@@ -26,6 +26,8 @@ REFERENCE_RATE = 24000
 MAX_SECONDS = 30
 MAX_AUDIO_BYTES = 16 * 1024 * 1024
 VoiceKind = Literal["cloned", "designed"]
+VoiceLanguage = Literal["en", "de", "es", "fr", "it", "ja", "ko", "pt", "ru", "zh"]
+DEFAULT_LANGUAGE: VoiceLanguage = "en"
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 Transcript = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
 EncodedAudio = Annotated[str, Field(min_length=1, max_length=4 * ((MAX_AUDIO_BYTES + 2) // 3))]
@@ -47,6 +49,7 @@ class NewVoice(Reference):
     id: VoiceID = Field(default_factory=lambda: "voice_" + uuid4().hex)
     name: Name
     type: VoiceKind
+    language: VoiceLanguage = DEFAULT_LANGUAGE
     prompt: Transcript | None = None
 
 
@@ -57,7 +60,7 @@ class VoicePackage(NewVoice):
     design_model: str | None = Field(default=None, max_length=200)
 
     def summary(self):
-        return self.model_dump(include={"id", "name", "type"})
+        return self.model_dump(include={"id", "name", "type", "language"})
 
 
 class InvalidRecording(ValueError):
@@ -115,6 +118,8 @@ class VoiceLibrary:
             directory = Path(home) / "voices"
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.path = directory / "library.sqlite3"
+        # Keep editable tags separate from the immutable, audio-heavy v1 packages.
+        # Older libraries need no payload rewrite and missing tags read as English.
         with closing(sqlite3.connect(self.path)) as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS voices (
@@ -122,6 +127,9 @@ class VoiceLibrary:
                     type TEXT NOT NULL, package TEXT NOT NULL
                 );
                 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS voice_languages (
+                    id TEXT PRIMARY KEY REFERENCES voices(id), language TEXT NOT NULL
+                );
             """)
 
     def list(self):
@@ -130,14 +138,34 @@ class VoiceLibrary:
             return [
                 dict(row)
                 for row in db.execute(
-                    "SELECT id, name, type FROM voices ORDER BY name COLLATE NOCASE, id"
+                    "SELECT id, name, type, COALESCE(language, ?) AS language "
+                    "FROM voices LEFT JOIN voice_languages USING (id) "
+                    "ORDER BY name COLLATE NOCASE, id",
+                    (DEFAULT_LANGUAGE,),
                 )
             ]
 
     def get(self, voice_id: str) -> VoicePackage | None:
         with closing(sqlite3.connect(self.path)) as db:
-            row = db.execute("SELECT package FROM voices WHERE id=?", (voice_id,)).fetchone()
-        return VoicePackage.model_validate_json(row[0]) if row else None
+            row = db.execute(
+                "SELECT package, language FROM voices LEFT JOIN voice_languages USING (id) "
+                "WHERE id=?",
+                (voice_id,),
+            ).fetchone()
+        if not row:
+            return None
+        package = VoicePackage.model_validate_json(row[0])
+        package.language = row[1] or DEFAULT_LANGUAGE
+        return package
+
+    def set_language(self, voice_id: str, language: VoiceLanguage) -> bool:
+        with closing(sqlite3.connect(self.path)) as db, db:
+            result = db.execute(
+                "INSERT OR REPLACE INTO voice_languages (id, language) "
+                "SELECT id, ? FROM voices WHERE id=?",
+                (language, voice_id),
+            )
+            return result.rowcount == 1
 
     def save(self, voice: NewVoice) -> VoicePackage:
         values = voice.model_dump()
@@ -152,15 +180,26 @@ class VoiceLibrary:
         return self.store(package)
 
     def store(self, package: VoicePackage) -> VoicePackage:
-        payload = package.model_dump_json()
+        payload = package.model_dump_json(exclude={"language"})
         with closing(sqlite3.connect(self.path)) as db, db:
-            db.execute(
+            inserted = db.execute(
                 "INSERT OR IGNORE INTO voices VALUES (?, ?, ?, ?)",
                 (package.id, package.name, package.type, payload),
             )
-            row = db.execute("SELECT package FROM voices WHERE id=?", (package.id,)).fetchone()
-            if row[0] != payload:
-                raise VoiceConflict("A different voice already uses that ID.")
+            if inserted.rowcount:
+                db.execute(
+                    "INSERT INTO voice_languages VALUES (?, ?)", (package.id, package.language)
+                )
+            else:
+                # Reimporting the original file must not undo a local tag edit.
+                existing = db.execute(
+                    "SELECT package, language FROM voices LEFT JOIN voice_languages USING (id) "
+                    "WHERE id=?",
+                    (package.id,),
+                ).fetchone()
+                if existing[0] != payload:
+                    raise VoiceConflict("A different voice already uses that ID.")
+                return package.model_copy(update={"language": existing[1] or DEFAULT_LANGUAGE})
         return package
 
     def default(self, fallback: str) -> str:
